@@ -92,6 +92,13 @@ vm.runInContext(script, ctx);
 assert.equal($("passes").value, 100);
 assert.match($("bufInfo").textContent, /1024 bytes/);
 assert.equal($("write").disabled, true);
+// Section order + initial collapse state (2026-12-26 UX pass):
+// Connection, Device, Operations, Buffer, Log; Buffer starts minimised.
+const order = ["secConnection", "secDevice", "secOperations", "secBuffer", "secLog"]
+  .map(id => html.indexOf(`id="${id}"`));
+assert.ok(order.every((v, i) => i === 0 || v > order[i - 1]), "section order: " + order);
+assert.match(html, /<details class="sec" id="secConnection" open>/);
+assert.match(html, /<details class="sec" id="secBuffer">/, "Buffer starts minimised");
 
 // Connect: opens 38400 8N1 no flow control, probes, reports supply.
 await $("connect").click();
@@ -99,6 +106,7 @@ assert.equal(openedWith.baudRate, 38400);
 assert.equal(openedWith.flowControl, "none");
 assert.match($("state").textContent, /connected at 38400 baud.*12\.05 V \(OK for 2708\)/);
 assert.equal($("write").disabled, false);
+assert.equal($("secConnection").open, false, "Connection minimises once connected");
 
 // Blank check on a blank device.
 await $("blank").click();
@@ -108,6 +116,8 @@ assert.match($("result").textContent, /OK — Device is blank/);
 await $("read").click();
 assert.match($("result").textContent, /OK — Read 1024 bytes/);
 assert.match($("bufInfo").textContent, /read from 2708: 1024 bytes/);
+assert.equal($("secBuffer").open, true, "Buffer opens when a read lands in it");
+assert.match($("bufSummary").textContent, /read from 2708 · 1024 bytes/);
 
 // Write (2 passes for speed) with verify-after; confirm dialog shows the plan.
 $("passes").value = "2";
@@ -134,6 +144,7 @@ assert.match($("bufInfo").textContent, /8192 bytes/);
 // Disconnect resets the device and disables ops.
 await $("disconnect").click();
 assert.match($("state").textContent, /not connected/);
+assert.equal($("secConnection").open, true, "Connection reopens on disconnect");
 assert.equal($("write").disabled, true);
 assert.ok(fw.resets >= 5, "reset after every op + disconnect, got " + fw.resets);
 

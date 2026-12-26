@@ -22,6 +22,13 @@ at his request.
 
 ## Use
 
+Sections are collapsible (click a heading): Connection starts open and
+minimises itself once the programmer answers, Buffer starts minimised and
+opens when a file loads or a read lands in it, and Operations sits directly
+under Device. Collapsed headings still show live state (connection, device,
+buffer source/size).
+
+
 1. Open `hveprom.html` in Chrome/Edge desktop (double-click is fine; it is
    one self-contained file, no server, no install, no network loads).
    From `file://`, Chrome asks you to pick the port on every visit.

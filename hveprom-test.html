@@ -23,8 +23,9 @@ body{font-family:system-ui,sans-serif;max-width:920px;margin:1.5rem auto;padding
 button{padding:.45rem .8rem;margin:.2rem;cursor:pointer;font-size:1rem}
 button:disabled{cursor:default;opacity:.55}
 select,input{padding:.35rem;margin:.2rem}
-fieldset{margin:.8rem 0;border:1px solid #bbb;border-radius:6px}
-legend{font-weight:600;padding:0 .4rem}
+details.sec{margin:.8rem 0;border:1px solid #bbb;border-radius:6px;padding:.55rem .9rem .8rem}
+details.sec>summary{font-weight:600;cursor:pointer;padding:.15rem 0}
+details.sec>summary .sum{font-weight:400;color:#555;font-size:.92em}
 pre{background:#111;color:#ddd;padding:1rem;height:200px;overflow:auto;white-space:pre-wrap;font-size:12.5px}
 #desc{background:#f7f7f7;border:1px solid #bbb;border-radius:6px;padding:1rem 1.2rem;
   font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:14px;
@@ -49,23 +50,22 @@ Run them with the socket empty unless the shield documentation says otherwise,
 and follow each test's probe instructions exactly.</p>
 <p id="support"></p>
 
-<fieldset><legend>Connection</legend>
+<details class="sec" id="secConnection" open><summary>Connection — <span class="sum" id="state">not connected</span></summary>
 <button id="connect">Connect…</button>
-<button id="disconnect" disabled>Disconnect</button>
-<span id="state">not connected</span><br>
+<button id="disconnect" disabled>Disconnect</button><br>
 <label>Baud <select id="baud">
 <option value="9600">9600</option>
 <option value="38400" selected>38400 (default)</option>
 <option value="115200">115200</option></select></label>
 <label>Settle after open (ms) <input id="settle" type="number" value="1500" min="0" max="10000" step="100" style="width:6rem"></label>
+</details>
+
+<details class="sec" id="secTest" open><summary id="testTitle">Test</summary>
 <label>Shield <select id="shield">
 <option value="270Xv2" selected>270Xv2 (2704 / 2708 / TMS2716)</option>
 <option value="MCM6876Xv2">MCM6876Xv2</option>
 </select></label>
 <button id="measure" disabled>Measure 12V</button>
-</fieldset>
-
-<fieldset><legend id="testTitle">Test</legend>
 <div id="desc"></div>
 <div id="bits"></div>
 <p>
@@ -77,11 +77,12 @@ and follow each test's probe instructions exactly.</p>
 <p><small>Keyboard: ←/→ navigate, spacebar start/stop. Navigating or switching
 shield stops a running test (device reset), exactly like the C tool.
 The data-pin read test refreshes the H/L display twice a second.</small></p>
-</fieldset>
+</details>
 
-<h3>Session log</h3>
+<details class="sec" id="secLog" open><summary>Session log</summary>
 <p><button id="savelog">Save full log (.txt)</button></p>
 <pre id="log"></pre>
+</details>
 <p><small>Port of <a href="https://github.com/inaxeon/hvepromcmd">inaxeon/hvepromcmd</a>
 test mode by Matthew Millman, GPLv2+. Test descriptions verbatim from
 <code>test_descriptions.c</code> (spacing normalised). Note the MCM6876X test
@@ -530,6 +531,7 @@ function initUI() {
           `connected at ${baud} baud — programmer answered in ${Date.now() - tProbe} ms, supply ${volts.toFixed(2)} V` +
           (supplyOk ? " (OK)" : " (OUT OF RANGE)");
         if (supplyOk) setStatus("Test STOPPED — supply OK, pick a test and Start");
+        $("secConnection").open = false;   // connected: get out of the way
       } catch (e) {
         supplyOk = false;
         $("state").textContent = `port open at ${baud} baud, but the programmer did not answer`;
@@ -541,6 +543,7 @@ function initUI() {
       connected = false; session = null;
       if (serialPort) { try { await serialPort.close(); } catch (e2) {} serialPort = null; }
       $("state").textContent = "not connected";
+      $("secConnection").open = true;
       setStatus("Connect failed: " + (e.message || String(e)), true);
     }
     syncButtons();
@@ -552,6 +555,7 @@ function initUI() {
     if (serialPort) await serialPort.close();
     serialPort = null; session = null; connected = false; supplyOk = false;
     $("state").textContent = "not connected";
+    $("secConnection").open = true;
     setStatus("Test STOPPED");
     trace("disconnected");
     syncButtons();

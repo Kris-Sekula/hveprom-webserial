@@ -24,8 +24,9 @@ body{font-family:system-ui,sans-serif;max-width:920px;margin:1.5rem auto;padding
 button{padding:.45rem .8rem;margin:.2rem;cursor:pointer}
 button:disabled{cursor:default;opacity:.55}
 select,input{padding:.35rem;margin:.2rem}
-fieldset{margin:.8rem 0;border:1px solid #bbb;border-radius:6px}
-legend{font-weight:600;padding:0 .4rem}
+details.sec{margin:.8rem 0;border:1px solid #bbb;border-radius:6px;padding:.55rem .9rem .8rem}
+details.sec>summary{font-weight:600;cursor:pointer;padding:.15rem 0}
+details.sec>summary .sum{font-weight:400;color:#555;font-size:.92em}
 pre{background:#111;color:#ddd;padding:1rem;height:240px;overflow:auto;white-space:pre-wrap;font-size:12.5px}
 .bar{height:16px;background:#ddd;border-radius:3px;overflow:hidden}
 .bar>i{display:block;height:100%;background:#2a7;width:0;transition:width .15s}
@@ -51,10 +52,9 @@ be powered from its 12&nbsp;V supply — every operation measures it first and
 refuses to run out of range, exactly like the C tool.</p>
 <p id="support"></p>
 
-<fieldset><legend>Connection</legend>
+<details class="sec" id="secConnection" open><summary>Connection — <span class="sum" id="state">not connected</span></summary>
 <button id="connect">Connect…</button>
-<button id="disconnect" disabled>Disconnect</button>
-<span id="state">not connected</span><br>
+<button id="disconnect" disabled>Disconnect</button><br>
 <label>Baud <select id="baud">
 <option value="9600">9600</option>
 <option value="38400" selected>38400 (default)</option>
@@ -63,9 +63,9 @@ refuses to run out of range, exactly like the C tool.</p>
 <small>Opening the port usually resets the Arduino; this waits for its firmware
 before the first command, then probes with Measure 12V. If Connect reports
 “no answer”, try a longer settle or check the baud rate.</small>
-</fieldset>
+</details>
 
-<fieldset><legend>Device</legend>
+<details class="sec" id="secDevice" open><summary>Device — <span class="sum" id="devSummary">2708</span></summary>
 <label>Device <select id="device">
 <option value="2704">2704 — 512 bytes (270x V2 shield)</option>
 <option value="2708" selected>2708 — 1 KB (270x V2 shield)</option>
@@ -78,9 +78,21 @@ before the first command, then probes with Measure 12V. If Connect reports
 <label>Rewrites after set <input id="rewrites" type="number" value="5" min="0" max="255" style="width:5rem"></label><br>
 <label><input id="blankBefore" type="checkbox" checked> Blank-check before write (<code>-b</code>, on by default)</label>
 <label><input id="verifyAfter" type="checkbox" checked> Verify after write (<code>-v</code>)</label>
-</fieldset>
+</details>
 
-<fieldset><legend>Buffer — what Write and Verify use</legend>
+<details class="sec" id="secOperations" open><summary>Operations</summary>
+<button id="measure" disabled>Measure 12V</button>
+<button id="blank" disabled>Blank check</button>
+<button id="read" disabled>Read → buffer</button>
+<button id="verify" disabled>Verify vs buffer</button>
+<button id="write" disabled>Write buffer to device</button>
+<button id="cancel" disabled>Cancel</button>
+<div class="bar"><i id="prog"></i></div>
+<p><span id="progText"></span></p>
+<p id="result"></p>
+</details>
+
+<details class="sec" id="secBuffer"><summary>Buffer — what Write and Verify use · <span class="sum" id="bufSummary"></span></summary>
 <input id="file" type="file">
 <span id="fileInfo"><small>Load a .bin (Intel HEX / S-record also accepted), or Read the device.
 Short files are padded with 0xFF; oversize files are rejected. You can also drag &amp; drop a file onto this page.</small></span>
@@ -92,25 +104,14 @@ Short files are padded with 0xFF; oversize files are rejected. You can also drag
 <div id="hexed" class="hexed" tabindex="0"></div>
 <p><small>Click a byte (or its ASCII character) to edit — Enter commits and advances, Esc cancels.
 With a byte selected, hex keys type directly; arrows move; PageUp/PageDown flip pages.</small></p>
-</fieldset>
+</details>
 
-<fieldset><legend>Operations</legend>
-<button id="measure" disabled>Measure 12V</button>
-<button id="blank" disabled>Blank check</button>
-<button id="read" disabled>Read → buffer</button>
-<button id="verify" disabled>Verify vs buffer</button>
-<button id="write" disabled>Write buffer to device</button>
-<button id="cancel" disabled>Cancel</button>
-<div class="bar"><i id="prog"></i></div>
-<p><span id="progText"></span></p>
-<p id="result"></p>
-</fieldset>
-
-<h3>Session log</h3>
+<details class="sec" id="secLog" open><summary>Session log</summary>
 <p><button id="savelog">Save full log (.txt)</button>
 <small>The pane shows operations and non-chunk traffic; the saved log is the full
 timestamped tx/rx hex trace, including every 8-byte chunk.</small></p>
 <pre id="log"></pre>
+</details>
 <p><small>Port of <a href="https://github.com/inaxeon/hvepromcmd">inaxeon/hvepromcmd</a>
 by Matthew Millman, GPLv2+. Hardware test mode is the separate hveprom-test.html app.</small></p>
 
@@ -537,7 +538,9 @@ function initUI() {
   let bufPageOff = 0, bufSel = null;
   const escHtml = c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] || c;
   function bufInfoUpdate() {
-    if (!buffer) { $("bufInfo").textContent = "no buffer"; $("bufPage").textContent = ""; return; }
+    if (!buffer) { $("bufInfo").textContent = "no buffer"; $("bufPage").textContent = "";
+      $("bufSummary").textContent = "no buffer"; return; }
+    $("bufSummary").textContent = `${bufSource} · ${buffer.length} bytes` + (bufDirty ? " · EDITED" : "");
     $("bufInfo").textContent =
       `${bufSource}: ${buffer.length} bytes · sum8 0x${hex2(sum8(buffer))} · ` +
       `sum16 0x${sum16(buffer).toString(16).toUpperCase().padStart(4, "0")} · ` +
@@ -641,6 +644,7 @@ function initUI() {
   /* ---- device selection / defaults ---- */
   function applyDeviceDefaults() {
     const d = dev();
+    $("devSummary").textContent = d.label;
     $("devInfo").textContent = `${d.size} bytes · ${d.shield} shield · 12V window ${d.vMin.toFixed(1)}–<${d.vMax.toFixed(1)} V`;
     $("passes").value = d.defaultPasses;
     $("hit").checked = d.hitTillSet;
@@ -672,8 +676,9 @@ function initUI() {
       const { data, loaded, format } = loadFileBytes(bytes, f.name, dev());
       const saveName = f.name.replace(/\.[^.]*$/, "") + ".bin";
       setBuffer(data, `file ${f.name}`, saveName);
+      $("secBuffer").open = true;
       $("fileInfo").textContent =
-        `${loaded} bytes loaded (${format}), buffer sized to ${dev().label} (${data.length}, padded 0xFF) — inspect/edit above, then Write.`;
+        `${loaded} bytes loaded (${format}), buffer sized to ${dev().label} (${data.length}, padded 0xFF) — inspect/edit in the Buffer section below, then Write.`;
       trace(`loaded ${f.name}: ${loaded} bytes (${format}) into ${data.length}-byte buffer`);
     } catch (e) {
       $("fileInfo").innerHTML = `<span class="warn">${escHtml(e.message)}</span>`;
@@ -714,6 +719,7 @@ function initUI() {
         $("state").textContent = `connected at ${baud} baud — programmer answered in ${Date.now() - tProbe} ms, supply ${volts.toFixed(2)} V` +
           (err ? " (out of range for " + dev().label + ")" : " (OK for " + dev().label + ")");
         trace(`probe OK: supply ${volts.toFixed(2)} V${err ? " — " + err : ""}`);
+        $("secConnection").open = false;   // connected: get out of the way
         showResult(!err, err || `Programmer is answering. Supply ${volts.toFixed(2)} V. Next: Blank check or Read.`);
       } catch (e) {
         $("state").textContent = `port open at ${baud} baud, but the programmer did not answer`;
@@ -725,6 +731,7 @@ function initUI() {
       connected = false; session = null;
       if (serialPort) { try { await serialPort.close(); } catch (e2) {} serialPort = null; }
       $("state").textContent = "not connected";
+      $("secConnection").open = true;
       showResult(false, e.message || String(e));
     }
     setConnectedUI();
@@ -735,6 +742,7 @@ function initUI() {
     if (serialPort) await serialPort.close();
     serialPort = null; session = null; connected = false;
     $("state").textContent = "not connected";
+    $("secConnection").open = true;
     trace("disconnected");
     setConnectedUI();
   };
@@ -744,6 +752,7 @@ function initUI() {
     if (!connected || !session) return showResult(false, "not connected");
     if (busyFlag) return;
     busyFlag = true; setConnectedUI();
+    $("secOperations").open = true;
     lastPct = -1; progress(0, "");
     $("result").textContent = "⏳ " + label + "…";
     trace(`=== ${label} (${dev().label}) ===`);
@@ -791,7 +800,8 @@ function initUI() {
       progress: (done, total) => progress(100 * done / total, `reading ${done} / ${total} bytes`),
     });
     setBuffer(data, `read from ${dev().label}`, `dump-${dev().key.toLowerCase()}.bin`);
-    return { ok: true, msg: `Read ${data.length} bytes into the buffer — inspect/edit above, then Save buffer.` };
+    $("secBuffer").open = true;
+    return { ok: true, msg: `Read ${data.length} bytes into the buffer — inspect/edit in the Buffer section below, then Save buffer.` };
   });
 
   $("verify").onclick = () => runOp("Verify device", async () => {

@@ -124,6 +124,7 @@ const script = html.match(/<script id="hv-test-app">([\s\S]*?)<\/script>/)[1];
 
   await $("connect").click();
   assert.match($("state").textContent, /connected at 38400 baud.*12\.05 V \(OK\)/);
+  assert.equal($("secConnection").open, false, "Connection minimises once connected");
   assert.equal($("startStop").disabled, false);
 
   // Start test 1, then navigate (must stop+reset), walk to the read test.
@@ -156,6 +157,7 @@ const script = html.match(/<script id="hv-test-app">([\s\S]*?)<\/script>/)[1];
 
   await $("disconnect").click();
   assert.match($("state").textContent, /not connected/);
+  assert.equal($("secConnection").open, true, "Connection reopens on disconnect");
   assert.equal($("startStop").disabled, true);
   console.log("ok - test-app UI: connect/probe, start, navigate-stops, read-back bits, shield switch, disconnect");
 }
