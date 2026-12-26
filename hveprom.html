@@ -1,0 +1,884 @@
+<!doctype html>
+<!--
+  hveprom.html — WebSerial host for Matthew Millman's (inaxeon) HV EPROM
+  programmer shields: 270x V2 (2704 / 2708 / TMS2716) and MCM6876x V2.
+
+  Single self-contained file: no build step, no network loads, no install.
+  Open in Chrome/Edge desktop (double-click works; https/localhost also fine),
+  click Connect, pick the Arduino's serial port.
+
+  This is a port of inaxeon/hvepromcmd (main.c + pgm.c) to JavaScript:
+  https://github.com/inaxeon/hvepromcmd
+  All programming timing / high-voltage work is in the Arduino firmware;
+  this page only speaks the same command/ack protocol as the C host.
+
+  Copyright (C) Matthew Millman (inaxeon@hotmail.com) — original C code.
+  This derivative work is free software under the GNU General Public
+  License v2 or later, same as the original. No warranty.
+-->
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HV EPROM Programmer — WebSerial (270x / TMS2716 / MCM6876x)</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:920px;margin:1.5rem auto;padding:0 1rem;line-height:1.45}
+button{padding:.45rem .8rem;margin:.2rem;cursor:pointer}
+button:disabled{cursor:default;opacity:.55}
+select,input{padding:.35rem;margin:.2rem}
+fieldset{margin:.8rem 0;border:1px solid #bbb;border-radius:6px}
+legend{font-weight:600;padding:0 .4rem}
+pre{background:#111;color:#ddd;padding:1rem;height:240px;overflow:auto;white-space:pre-wrap;font-size:12.5px}
+.bar{height:16px;background:#ddd;border-radius:3px;overflow:hidden}
+.bar>i{display:block;height:100%;background:#2a7;width:0;transition:width .15s}
+#result{font-weight:600;min-height:1.4em}
+#state{font-weight:600}
+.hexed{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.55;border:1px solid #bbb;padding:.6rem .8rem;overflow:auto;white-space:pre;min-height:6rem}
+.hexed .off{color:#888;margin-right:1em}
+.hexed .byte,.hexed .achar{cursor:pointer;padding:0 .14em;border-radius:3px}
+.hexed .byte:hover,.hexed .achar:hover{background:#dbeafe}
+.hexed .sel{background:#2a7!important;color:#fff}
+.hexed .asc{margin-left:1.2em}
+.hexed .celledit{width:2.4em;font:inherit;padding:0;text-align:center}
+small{color:#555}
+.warn{color:#a33;font-weight:600}
+</style></head>
+<body>
+<h1>HV EPROM Programmer — WebSerial</h1>
+<p>Browser replacement for <code>hvepromcmd</code>, for the <b>270x V2</b> shield
+(2704 / 2708 / TMS2716) and the <b>MCM6876x V2</b> shield. Chrome / Edge desktop
+only. Nothing to install and no server: the Arduino firmware does the
+programming, this page is just the host it always needed. The programmer must
+be powered from its 12&nbsp;V supply — every operation measures it first and
+refuses to run out of range, exactly like the C tool.</p>
+<p id="support"></p>
+
+<fieldset><legend>Connection</legend>
+<button id="connect">Connect…</button>
+<button id="disconnect" disabled>Disconnect</button>
+<span id="state">not connected</span><br>
+<label>Baud <select id="baud">
+<option value="9600">9600</option>
+<option value="38400" selected>38400 (default)</option>
+<option value="115200">115200</option></select></label>
+<label>Settle after open (ms) <input id="settle" type="number" value="1500" min="0" max="10000" step="100" style="width:6rem"></label>
+<small>Opening the port usually resets the Arduino; this waits for its firmware
+before the first command, then probes with Measure 12V. If Connect reports
+“no answer”, try a longer settle or check the baud rate.</small>
+</fieldset>
+
+<fieldset><legend>Device</legend>
+<label>Device <select id="device">
+<option value="2704">2704 — 512 bytes (270x V2 shield)</option>
+<option value="2708" selected>2708 — 1 KB (270x V2 shield)</option>
+<option value="TMS2716">TMS2716 — 2 KB (270x V2 shield)</option>
+<option value="MCM6876X">MCM6876X — 8 KB (MCM6876x V2 shield)</option>
+</select></label>
+<span id="devInfo"></span><br>
+<label>Passes <input id="passes" type="number" value="100" min="1" max="10000" style="width:6rem"></label>
+<label id="hitWrap"><input id="hit" type="checkbox"> Hit-till-set (MCM6876X)</label>
+<label>Rewrites after set <input id="rewrites" type="number" value="5" min="0" max="255" style="width:5rem"></label><br>
+<label><input id="blankBefore" type="checkbox" checked> Blank-check before write (<code>-b</code>, on by default)</label>
+<label><input id="verifyAfter" type="checkbox" checked> Verify after write (<code>-v</code>)</label>
+</fieldset>
+
+<fieldset><legend>Buffer — what Write and Verify use</legend>
+<input id="file" type="file">
+<span id="fileInfo"><small>Load a .bin (Intel HEX / S-record also accepted), or Read the device.
+Short files are padded with 0xFF; oversize files are rejected. You can also drag &amp; drop a file onto this page.</small></span>
+<p id="bufInfo"></p>
+<div><button id="bufPrev">◀ Prev page</button> <span id="bufPage"></span> <button id="bufNext">Next page ▶</button>
+<label>Go to offset (hex) <input id="bufGoto" type="text" style="width:6rem"></label><button id="bufGo">Go</button>
+<label>Fill byte <input id="bufFillVal" type="text" value="FF" style="width:3rem"></label><button id="bufFill">Fill buffer</button>
+<button id="bufSave">Save buffer as .bin…</button></div>
+<div id="hexed" class="hexed" tabindex="0"></div>
+<p><small>Click a byte (or its ASCII character) to edit — Enter commits and advances, Esc cancels.
+With a byte selected, hex keys type directly; arrows move; PageUp/PageDown flip pages.</small></p>
+</fieldset>
+
+<fieldset><legend>Operations</legend>
+<button id="measure" disabled>Measure 12V</button>
+<button id="blank" disabled>Blank check</button>
+<button id="read" disabled>Read → buffer</button>
+<button id="verify" disabled>Verify vs buffer</button>
+<button id="write" disabled>Write buffer to device</button>
+<button id="cancel" disabled>Cancel</button>
+<div class="bar"><i id="prog"></i></div>
+<p><span id="progText"></span></p>
+<p id="result"></p>
+</fieldset>
+
+<h3>Session log</h3>
+<p><button id="savelog">Save full log (.txt)</button>
+<small>The pane shows operations and non-chunk traffic; the saved log is the full
+timestamped tx/rx hex trace, including every 8-byte chunk.</small></p>
+<pre id="log"></pre>
+<p><small>Port of <a href="https://github.com/inaxeon/hvepromcmd">inaxeon/hvepromcmd</a>
+by Matthew Millman, GPLv2+. Hardware test mode is the separate hveprom-test.html app.</small></p>
+
+<script id="hv-app">
+"use strict";
+/* ================= Protocol core (port of pgm.c + main.c logic) =================
+   Transport-agnostic and DOM-free so the Node test harness can extract this
+   exact script from the shipped HTML and run it against a fake firmware. */
+
+const CMD = {
+  START_WRITE: 0x10, WRITE_CHUNK: 0x11,
+  START_READ: 0x12, READ_CHUNK: 0x13,
+  START_BLANK_CHECK: 0x14, BLANK_CHECK: 0x15,
+  DEV_RESET: 0x16, MEASURE_12V: 0x17,
+  TEST: 0x18, TEST_READ: 0x19,          // used by the separate test app
+};
+const STATUS = {
+  OK: 0x00, PROCEED_DUAL_SOCKET: 0x01, COMPLETE: 0x02,
+  INVALID_COMMAND: 0x03, NOT_SUPPORTED: 0x04, NO_HARDWARE: 0x05,
+  INCORRECT_HARDWARE: 0x06, INCORRECT_SWITCH_POSITION: 0x07,
+  NOT_BLANK: 0x09, MAX_RETRIES_EXCEEDED: 0x0a,
+};
+const STATUS_MESSAGES = {
+  [STATUS.INVALID_COMMAND]: "The target does not support this command.",
+  [STATUS.NOT_SUPPORTED]: "The target does not support this device.",
+  [STATUS.NO_HARDWARE]: "No shield is attached to the target.",
+  [STATUS.INCORRECT_HARDWARE]: "The shield attached to the target does not support this device.",
+  [STATUS.INCORRECT_SWITCH_POSITION]: "The selection switch on the target is not in the correct position for this device.",
+  [STATUS.MAX_RETRIES_EXCEEDED]: "The maximum number of attempts to write a byte to the device was exceeded.",
+};
+// Statuses check_return_code() in pgm.c treats as success:
+const OK_STATUSES = new Set([STATUS.OK, STATUS.PROCEED_DUAL_SOCKET, STATUS.COMPLETE, STATUS.NOT_BLANK]);
+const CHUNK = 8; // pgm.c READ/WRITE_CHUNK_SIZE — no flow control, keep it tiny
+
+/* Device table: codes/sizes from pgm.h + pgm_get_dev_size(), defaults from
+   main.c. Only the two V2 shields Kris asked for; other device types from
+   the C tool (1702A, MCS48, 8755) are deliberately out of scope for now.
+   Voltage windows from target_measure_12v(): 2704/2708 get the tighter
+   check (coded as <11.5 or >=13.0, despite its "Min=12.00V" message);
+   everything also gets the general <10.0 or >=14.0 check. */
+const DEVICES = {
+  "2704":     { key:"2704",     label:"2704",     code:0x01, size:0x200,  shield:"270x V2",
+                defaultPasses:100, hitTillSet:false, defaultRewrites:0, vMin:11.5, vMax:13.0 },
+  "2708":     { key:"2708",     label:"2708",     code:0x02, size:0x400,  shield:"270x V2",
+                defaultPasses:100, hitTillSet:false, defaultRewrites:0, vMin:11.5, vMax:13.0 },
+  "TMS2716":  { key:"TMS2716",  label:"TMS2716",  code:0x0e, size:0x800,  shield:"270x V2",
+                defaultPasses:100, hitTillSet:false, defaultRewrites:0, vMin:10.0, vMax:14.0 },
+  "MCM6876X": { key:"MCM6876X", label:"MCM6876X", code:0x03, size:0x2000, shield:"MCM6876x V2",
+                defaultPasses:1,   hitTillSet:true,  defaultRewrites:5, vMin:10.0, vMax:14.0 },
+};
+
+class HvError extends Error {
+  constructor(message, status) { super(message); this.name = "HvError"; this.status = status; }
+}
+class CancelledError extends Error {
+  constructor(message) { super(message || "Cancelled."); this.name = "CancelledError"; }
+}
+const hex2 = b => (b & 0xff).toString(16).toUpperCase().padStart(2, "0");
+const hexBytes = bytes => Array.from(bytes, hex2).join(" ");
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function validateVoltage(dev, volts) {
+  // Returns an error string, or null if in range. Upper bound is exclusive,
+  // exactly as coded in target_measure_12v().
+  if (volts < dev.vMin || volts >= dev.vMax)
+    return `Supply voltage is out of range for ${dev.label}: Vin=${volts.toFixed(2)}V, ` +
+           `allowed ${dev.vMin.toFixed(2)}V to <${dev.vMax.toFixed(2)}V. ` +
+           `The programmer host must be connected to a 12V supply.`;
+  return null;
+}
+
+class HvSession {
+  /* port: { write(Uint8Array)->Promise, onBytes: fn(Uint8Array) set by us }
+     opts: { log(dir, bytes, label), trace(msg), timeoutMs } */
+  constructor(port, opts = {}) {
+    this.port = port;
+    this.log = opts.log || (() => {});
+    this.trace = opts.trace || (() => {});
+    this.timeoutMs = opts.timeoutMs ?? 3000;   // serial_*_c read timeout: 3 s
+    this._rx = [];                             // received bytes not yet consumed
+    this._waiters = [];
+    this.cancelled = false;
+    this.lastStatus = null;
+    port.onBytes = bytes => this.feed(bytes);
+  }
+  feed(bytes) {
+    for (const b of bytes) this._rx.push(b & 0xff);
+    this._wake();
+  }
+  _wake() { const w = this._waiters.splice(0); for (const r of w) r(); }
+  requestCancel() { this.cancelled = true; this._wake(); }
+  beginOp() {
+    this.cancelled = false;
+    if (this._rx.length) {
+      this.trace(`discarding ${this._rx.length} stale rx byte(s) before operation: ${hexBytes(this._rx.slice(0, 32))}${this._rx.length > 32 ? " …" : ""}`);
+      this._rx.length = 0;
+    }
+  }
+  async _readExact(n, what, timeoutMs = this.timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    while (this._rx.length < n) {
+      if (this.cancelled) throw new CancelledError(`Cancelled while waiting for ${what}.`);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0)
+        throw new HvError(`Timed out attempting to communicate with the target ` +
+          `(waiting for ${what}: got ${this._rx.length} of ${n} byte(s)).`);
+      await Promise.race([new Promise(r => this._waiters.push(r)), sleep(Math.min(remaining, 50))]);
+    }
+    const out = Uint8Array.from(this._rx.splice(0, n));
+    this.log("rx", out, what);
+    return out;
+  }
+  async _write(bytes, label) {
+    const b = Uint8Array.from(bytes);
+    this.log("tx", b, label);
+    await this.port.write(b);
+  }
+  async _checkReturn(command, label) {
+    const b = await this._readExact(2, `${label} ack`);
+    if (b[0] !== command)
+      throw new HvError(`A protocol error occurred communicating with the target ` +
+        `(${label}: expected ack 0x${hex2(command)}, got 0x${hex2(b[0])} 0x${hex2(b[1])}).`);
+    this.lastStatus = b[1];
+    if (OK_STATUSES.has(b[1])) return b[1];
+    throw new HvError(STATUS_MESSAGES[b[1]] || `Operation failed: unknown status 0x${hex2(b[1])}.`, b[1]);
+  }
+  async _cmd(bytes, label) {
+    await this._write(bytes, label);
+    return this._checkReturn(bytes[0], label);
+  }
+  _noteDualSocket(status, label) {
+    // pgm.c has a ds_callback hook for this; the CLI passes NULL and simply
+    // carries on. We do the same, but say so in the log.
+    if (status === STATUS.PROCEED_DUAL_SOCKET)
+      this.trace(`${label}: target reported PROCEED_DUAL_SOCKET (0x01) — continuing, as hvepromcmd does`);
+  }
+
+  async measure12V() {
+    await this._cmd([CMD.MEASURE_12V, ~CMD.MEASURE_12V & 0xff], "MEASURE_12V");
+    const b = await this._readExact(2, "MEASURE_12V value");
+    return (((b[0] << 8) | b[1]) / 100);   // pgm.c: deci_voltage/100 (really centivolts)
+  }
+
+  async blankCheck(dev) {
+    const s = await this._cmd([CMD.START_BLANK_CHECK, ~CMD.START_BLANK_CHECK & 0xff, dev.code], "START_BLANK_CHECK");
+    this._noteDualSocket(s, "blank check");
+    const status = await this._cmd([CMD.BLANK_CHECK, ~CMD.BLANK_CHECK & 0xff], "BLANK_CHECK");
+    if (status === STATUS.COMPLETE) return { blank: true };
+    const b = await this._readExact(3, "BLANK_CHECK result");
+    return { blank: false, offset: (b[0] << 8) | b[1], data: b[2] };
+  }
+
+  /* pgm_read(): with verifyBuffer set, compares inline and returns at the
+     first mismatch (caller must then reset — the UI wrapper always does). */
+  async read(dev, { verifyBuffer = null, progress = null } = {}) {
+    if (verifyBuffer && verifyBuffer.length !== dev.size)
+      throw new HvError(`Verify buffer is ${verifyBuffer.length} bytes, ${dev.label} is ${dev.size}.`);
+    const out = verifyBuffer ? null : new Uint8Array(dev.size);
+    const s = await this._cmd([CMD.START_READ, ~CMD.START_READ & 0xff, dev.code], "START_READ");
+    this._noteDualSocket(s, "read");
+    let done = 0, lastStatus = null;
+    if (progress) progress(0, dev.size);
+    while (done < dev.size) {
+      if (this.cancelled) throw new CancelledError("Cancelled during read.");
+      lastStatus = await this._cmd([CMD.READ_CHUNK, ~CMD.READ_CHUNK & 0xff], "READ_CHUNK");
+      const n = Math.min(CHUNK, dev.size - done);
+      const chunk = await this._readExact(n, "READ_CHUNK data");
+      if (verifyBuffer) {
+        for (let i = 0; i < n; i++)
+          if (verifyBuffer[done + i] !== chunk[i])
+            return { matches: false, offset: done + i, file: verifyBuffer[done + i], device: chunk[i] };
+      } else out.set(chunk, done);
+      done += n;
+      if (progress) progress(done, dev.size);
+    }
+    if (lastStatus !== STATUS.COMPLETE)
+      throw new HvError(`A protocol error occurred communicating with the target ` +
+        `(read ended with status 0x${hex2(lastStatus)}, expected COMPLETE 0x02).`);
+    return verifyBuffer ? { matches: true } : { data: out };
+  }
+
+  /* One pgm_write() pass. main.c loops this for fixed-pass devices;
+     hit-till-set devices do exactly one pass. */
+  async writePass(dev, buffer, { pass = 0, passes = 1, hitTillSet = false, rewrites = 0, progress = null } = {}) {
+    if (buffer.length !== dev.size)
+      throw new HvError(`Write buffer is ${buffer.length} bytes, ${dev.label} is ${dev.size}.`);
+    const s = await this._cmd(
+      [CMD.START_WRITE, ~CMD.START_WRITE & 0xff, dev.code, hitTillSet ? 1 : 0, rewrites & 0xff],
+      "START_WRITE");
+    this._noteDualSocket(s, "write");
+    let done = 0, lastStatus = null;
+    if (progress) progress(pass, passes, 0, dev.size);
+    while (done < dev.size) {
+      if (this.cancelled) throw new CancelledError(`Cancelled during write pass ${pass + 1} of ${passes} at offset 0x${done.toString(16).toUpperCase()} — the device is partially programmed.`);
+      const n = Math.min(CHUNK, dev.size - done);
+      const bytes = [CMD.WRITE_CHUNK, ~CMD.WRITE_CHUNK & 0xff, ...buffer.subarray(done, done + n)];
+      try { lastStatus = await this._cmd(bytes, "WRITE_CHUNK"); }
+      catch (e) {
+        if (e instanceof CancelledError)
+          throw new CancelledError(`Cancelled during write pass ${pass + 1} of ${passes} at offset 0x${done.toString(16).toUpperCase()} — the device is partially programmed.`);
+        throw e;
+      }
+      done += n;
+      if (progress) progress(pass, passes, done, dev.size);
+    }
+    if (lastStatus !== STATUS.COMPLETE)
+      throw new HvError(`A protocol error occurred communicating with the target ` +
+        `(write ended with status 0x${hex2(lastStatus)}, expected COMPLETE 0x02).`);
+    const b = await this._readExact(5, "write statistics");
+    return { maxWritesPerByte: b[0],
+             totalWrites: ((b[1] << 24) | (b[2] << 16) | (b[3] << 8) | b[4]) >>> 0 };
+  }
+
+  async reset({ resync = false } = {}) {
+    this.cancelled = false;
+    await this._write([CMD.DEV_RESET, ~CMD.DEV_RESET & 0xff], "DEV_RESET");
+    if (!resync) { await this._checkReturn(CMD.DEV_RESET, "DEV_RESET"); return; }
+    /* After an error/cancel the firmware may still emit a pending chunk ack
+       (or chunk data) before the reset ack. The C tool never faces this — it
+       exits. A browser session lives on, so scan for the reset ack and
+       discard (and log) anything in front of it. */
+    const deadline = Date.now() + Math.max(this.timeoutMs, 5000);
+    let discarded = 0;
+    while (Date.now() < deadline) {
+      let b;
+      try { b = await this._readExact(1, "DEV_RESET resync", Math.max(1, deadline - Date.now())); }
+      catch (e) { break; }
+      if (b[0] !== CMD.DEV_RESET) { discarded++; continue; }
+      const st = await this._readExact(1, "DEV_RESET status", Math.max(1, deadline - Date.now()));
+      this.lastStatus = st[0];
+      if (discarded) this.trace(`reset resync: discarded ${discarded} stray byte(s) before the reset ack`);
+      if (OK_STATUSES.has(st[0])) return;
+      throw new HvError(STATUS_MESSAGES[st[0]] || `Reset failed: unknown status 0x${hex2(st[0])}.`, st[0]);
+    }
+    throw new HvError("Timed out waiting for the target to acknowledge reset. " +
+      "Disconnect, power-cycle the programmer, and reconnect before the next operation.");
+  }
+}
+
+/* ================= File formats + checksums =================
+   The C tool is .bin-only. Intel HEX / S-record loading is a small bonus
+   carried over from the EP-1 app; saving is always .bin. */
+function parseIHex(text) {
+  const segs = []; let base = 0;
+  text.split(/\r?\n/).forEach((raw, i) => {
+    const line = raw.trim(); if (!line) return;
+    if (!line.startsWith(":")) throw new Error(`line ${i + 1}: missing ':'`);
+    const rec = Uint8Array.from(line.slice(1).match(/../g).map(h => parseInt(h, 16)));
+    if (rec.length < 5 || rec.length !== rec[0] + 5) throw new Error(`line ${i + 1}: bad record length`);
+    if ((rec.reduce((a, b) => a + b, 0) & 0xff) !== 0) throw new Error(`line ${i + 1}: checksum error`);
+    const addr = (rec[1] << 8) | rec[2], type = rec[3], data = rec.slice(4, -1);
+    if (type === 0) segs.push([base + addr, data]);
+    else if (type === 2) base = ((data[0] << 8) | data[1]) << 4;
+    else if (type === 4) base = ((data[0] << 8) | data[1]) << 16;
+    else if (type !== 1 && type !== 3 && type !== 5) throw new Error(`line ${i + 1}: unknown record type ${type}`);
+  });
+  return segs;
+}
+const SREC_ADDR = { "0":2, "1":2, "2":3, "3":4, "5":2, "6":3, "7":4, "8":3, "9":2 };
+function parseSRec(text) {
+  const segs = [];
+  text.split(/\r?\n/).forEach((raw, i) => {
+    const line = raw.trim(); if (!line) return;
+    if (line[0] !== "S" || !(line[1] in SREC_ADDR)) throw new Error(`line ${i + 1}: not an S-record`);
+    const rec = Uint8Array.from(line.slice(2).match(/../g).map(h => parseInt(h, 16)));
+    if (rec.length !== rec[0] + 1) throw new Error(`line ${i + 1}: bad record length`);
+    if ((rec.reduce((a, b) => a + b, 0) & 0xff) !== 0xff) throw new Error(`line ${i + 1}: checksum error`);
+    const alen = SREC_ADDR[line[1]];
+    const addr = rec.slice(1, 1 + alen).reduce((a, b) => (a << 8) | b, 0);
+    if ("123".includes(line[1])) segs.push([addr, rec.slice(1 + alen, -1)]);
+  });
+  return segs;
+}
+function loadFileBytes(fileBytes, filename, dev) {
+  const name = (filename || "").toLowerCase();
+  const head = new TextDecoder().decode(fileBytes.slice(0, 64));
+  const isHex = name.endsWith(".hex") || name.endsWith(".ihx") || /^\s*:/.test(head);
+  const isSrec = /\.(s19|s28|s37|srec|mot)$/.test(name);
+  const out = new Uint8Array(dev.size).fill(0xff);   // all four devices pad 0xFF
+  if (!isHex && !isSrec) {
+    if (fileBytes.length > dev.size)
+      throw new Error(`Input file too large for device: ${fileBytes.length} bytes > ${dev.label} ${dev.size} bytes.`);
+    out.set(fileBytes);
+    return { data: out, loaded: fileBytes.length, format: "bin" };
+  }
+  const segs = isHex ? parseIHex(new TextDecoder().decode(fileBytes))
+                     : parseSRec(new TextDecoder().decode(fileBytes));
+  let loaded = 0;
+  for (const [addr, data] of segs) {
+    if (addr + data.length > dev.size)
+      throw new Error(`${isHex ? "Intel HEX" : "S-record"} data at 0x${addr.toString(16).toUpperCase()} ` +
+        `(${data.length} bytes) exceeds ${dev.label} size ${dev.size}.`);
+    out.set(data, addr); loaded += data.length;
+  }
+  return { data: out, loaded, format: isHex ? "Intel HEX" : "S-record" };
+}
+const sum8 = d => d.reduce((a, b) => a + b, 0) & 0xff;
+const sum16 = d => d.reduce((a, b) => a + b, 0) & 0xffff;
+function crc32(d) {
+  let t = crc32.t || (crc32.t = Array.from({ length: 256 }, (_, n) => {
+    let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0;
+  }));
+  let c = 0xffffffff;
+  for (const b of d) c = t[(c ^ b) & 255] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/* ================= Browser serial adapter =================
+   Lessons carried over from the EP-1 app: one reader loop for the life of
+   the connection feeding the session queue, watchdogged open/close, and
+   never let a setSignals quirk abort the connection. Here we don't call
+   setSignals at all — Chrome asserting DTR on open is what resets the
+   Arduino, and the settle delay + Measure-12V probe handles the rest. */
+class BrowserSerialPort {
+  constructor(port, trace) {
+    this.port = port; this.trace = trace || (() => {});
+    this.writer = null; this.onBytes = null; this._reader = null; this._closing = false;
+  }
+  async open(baudRate) {
+    const t0 = Date.now();
+    this.trace(`→ port.open(${baudRate}, 8N1, flowControl:"none")`);
+    let timer;
+    const watchdog = new Promise((_, rej) => { timer = setTimeout(() =>
+      rej(new Error("port.open() did not return within 6000 ms")), 6000); });
+    try {
+      await Promise.race([
+        this.port.open({ baudRate, dataBits: 8, stopBits: 1, parity: "none",
+                         flowControl: "none", bufferSize: 4096 }),
+        watchdog]);
+    } catch (e) {
+      this.trace(`✗ port.open (${Date.now() - t0} ms): ${e.message || e}`);
+      throw e;
+    } finally { clearTimeout(timer); }
+    this.trace(`✓ port.open (${Date.now() - t0} ms)`);
+    this.writer = this.port.writable.getWriter();
+    this._loop();
+  }
+  async _loop() {
+    while (this.port.readable && !this._closing) {
+      const reader = this.port.readable.getReader(); this._reader = reader;
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value && this.onBytes) this.onBytes(value);
+        }
+      } catch (e) { /* disconnect / cancel */ }
+      finally { try { reader.releaseLock(); } catch (e) {} }
+    }
+  }
+  async write(bytes) { await this.writer.write(bytes); }
+  async close() {
+    this._closing = true;
+    try { await this._reader?.cancel(); } catch (e) {}
+    try { this.writer?.releaseLock(); } catch (e) {}
+    let timer;
+    try {
+      await Promise.race([this.port.close(),
+        new Promise((_, rej) => { timer = setTimeout(() =>
+          rej(new Error("port.close() did not return within 3000 ms")), 3000); })]);
+    } catch (e) { this.trace(`… close: ${e.message || e} (continuing anyway)`); }
+    finally { clearTimeout(timer); }
+  }
+}
+
+/* ================= UI ================= */
+function initUI() {
+  const $ = id => document.getElementById(id);
+  $("support").textContent = ("serial" in navigator)
+    ? "WebSerial: available ✓" + (location.protocol === "file:"
+        ? " (opened from a file — Chrome will ask you to pick the port on every visit; that's normal.)" : "")
+    : "WebSerial: NOT available — use Chrome/Edge desktop. Firefox/Safari do not support it.";
+
+  let serialPort = null, session = null, connected = false, busyFlag = false, wakeLock = null;
+  let buffer = null, bufSource = "", bufFileName = "dump.bin", bufDirty = false;
+  const t0 = performance.now();
+  const stamp = () => ((performance.now() - t0) / 1000).toFixed(3).padStart(9, " ");
+
+  /* Log: logAll is the full raw trace (every chunk) for Save-full-log.
+     The pane gets trace lines plus non-chunk tx/rx only — a 2708 write is
+     100 passes × 128 chunks = 12,800 chunk round-trips, which would bury
+     the pane (and Chrome) if rendered raw. Rendering is buffered + capped,
+     per the EP-1 page-unresponsive lesson. */
+  const logAll = [], dispQueue = [];
+  let dispTimer = null;
+  function disp(line) {
+    dispQueue.push(line + "\n");
+    if (!dispTimer) dispTimer = setTimeout(flushDisp, 200);
+  }
+  function flushDisp() {
+    dispTimer = null;
+    if (!dispQueue.length) return;
+    const el = $("log");
+    let t = el.textContent + dispQueue.splice(0).join("");
+    if (t.length > 120000) {
+      const cut = t.indexOf("\n", t.length - 120000);
+      t = "(… earlier log trimmed …)\n" + t.slice(cut + 1);
+    }
+    el.textContent = t; el.scrollTop = 1e9;
+  }
+  function log(dir, bytes, label) {
+    logAll.push(`${stamp()} ${dir} ${label} ${hexBytes(bytes)}\n`);
+    if (!/CHUNK/.test(label)) disp(`${dir === "tx" ? "→" : "←"} ${label}: ${hexBytes(bytes)}`);
+  }
+  function trace(msg) { logAll.push(`${stamp()} step ${msg}\n`); disp(`· ${msg}`); }
+  $("savelog").onclick = () => download(new Blob([logAll.join("")], { type: "text/plain" }), "hveprom-session-log.txt");
+  function download(blob, name) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+
+  const dev = () => DEVICES[$("device").value];
+  function showResult(ok, msg) { $("result").textContent = (ok ? "OK — " : "FAILED — ") + msg; }
+  let lastPct = -1;
+  function progress(pct, text) {
+    const p = Math.max(0, Math.min(100, Math.floor(pct)));
+    if (p !== lastPct) { lastPct = p; $("prog").style.width = p + "%"; }
+    if (text !== undefined) $("progText").textContent = text;
+  }
+
+  /* ---- buffer viewer/editor (from the EP-1 app, paged at 512 B) ---- */
+  const PAGE = 512;
+  let bufPageOff = 0, bufSel = null;
+  const escHtml = c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] || c;
+  function bufInfoUpdate() {
+    if (!buffer) { $("bufInfo").textContent = "no buffer"; $("bufPage").textContent = ""; return; }
+    $("bufInfo").textContent =
+      `${bufSource}: ${buffer.length} bytes · sum8 0x${hex2(sum8(buffer))} · ` +
+      `sum16 0x${sum16(buffer).toString(16).toUpperCase().padStart(4, "0")} · ` +
+      `crc32 0x${crc32(buffer).toString(16).toUpperCase().padStart(8, "0")}` +
+      (bufDirty ? " · EDITED (not yet saved/written)" : "");
+    $("bufPage").textContent =
+      `offset 0x${bufPageOff.toString(16).toUpperCase()} – 0x${(Math.min(buffer.length, bufPageOff + PAGE) - 1).toString(16).toUpperCase()} of 0x${(buffer.length - 1).toString(16).toUpperCase()}`;
+  }
+  function renderBuf() {
+    const el = $("hexed");
+    if (!buffer) { el.innerHTML = ""; bufInfoUpdate(); return; }
+    const base = bufPageOff, end = Math.min(buffer.length, base + PAGE);
+    let h = "";
+    for (let r = base; r < end; r += 16) {
+      h += `<div class="hrow"><span class="off">${r.toString(16).toUpperCase().padStart(6, "0")}</span>`;
+      for (let i = 0; i < 16; i++) {
+        const a = r + i;
+        h += a < end ? `<span class="byte${a === bufSel ? " sel" : ""}" data-addr="${a}">${hex2(buffer[a])}</span> `
+                     : `<span class="byte">   </span>`;
+        if (i === 7) h += " ";
+      }
+      h += `<span class="asc">`;
+      for (let i = 0; i < 16; i++) {
+        const a = r + i;
+        if (a < end) { const b = buffer[a];
+          h += `<span class="achar${a === bufSel ? " sel" : ""}" data-addr="${a}">${b >= 32 && b < 127 ? escHtml(String.fromCharCode(b)) : "."}</span>`; }
+      }
+      h += "</span></div>";
+    }
+    el.innerHTML = h; bufInfoUpdate();
+  }
+  function setBuffer(data, source, fileName) {
+    buffer = data; bufSource = source; bufFileName = fileName || "dump.bin";
+    bufDirty = false; bufPageOff = 0; bufSel = null; renderBuf();
+  }
+  function selectAddr(a) {
+    if (!buffer) return;
+    bufSel = Math.max(0, Math.min(buffer.length - 1, a));
+    if (bufSel < bufPageOff || bufSel >= bufPageOff + PAGE)
+      bufPageOff = Math.floor(bufSel / PAGE) * PAGE;
+    renderBuf();
+  }
+  function openEditor(a, ascii = false, preset = null) {
+    if (busyFlag) return;
+    const cell = $("hexed").querySelector(`[data-addr="${a}"]${ascii ? ".achar" : ".byte"}`);
+    if (!cell) return;
+    const inp = document.createElement("input");
+    inp.className = "celledit"; inp.maxLength = ascii ? 1 : 2;
+    inp.value = preset !== null ? preset
+      : (ascii ? (buffer[a] >= 32 && buffer[a] < 127 ? String.fromCharCode(buffer[a]) : "")
+               : hex2(buffer[a]));
+    cell.textContent = ""; cell.appendChild(inp); inp.focus();
+    if (preset !== null) inp.setSelectionRange(1, 1); else inp.select();
+    let done = false;
+    const commit = ok => {
+      if (done) return; done = true;
+      let adv = false;
+      if (ok && !busyFlag) {
+        if (ascii) { if (inp.value.length) { buffer[a] = inp.value.charCodeAt(0) & 0xff; bufDirty = true; } }
+        else { const v = parseInt(inp.value, 16);
+          if (inp.value.trim() !== "" && !Number.isNaN(v)) { buffer[a] = v & 0xff; bufDirty = true; adv = true; } }
+      }
+      if (adv) bufSel = Math.min(buffer.length - 1, a + 1);
+      if (bufSel !== null && (bufSel < bufPageOff || bufSel >= bufPageOff + PAGE))
+        bufPageOff = Math.floor(bufSel / PAGE) * PAGE;
+      renderBuf(); $("hexed").focus();
+    };
+    inp.onkeydown = e => {
+      if (e.key === "Enter") commit(true);
+      else if (e.key === "Escape") commit(false);
+      e.stopPropagation();
+    };
+    inp.onblur = () => commit(true);
+  }
+  $("hexed").onclick = e => {
+    const t = e.target.closest ? e.target.closest("[data-addr]") : null;
+    if (!t || !buffer || busyFlag) return;
+    const a = +t.dataset.addr; selectAddr(a); openEditor(a, t.classList.contains("achar"));
+  };
+  $("hexed").onkeydown = e => {
+    if (e.target.tagName === "INPUT" || bufSel === null || !buffer || busyFlag) return;
+    if (/^[0-9a-fA-F]$/.test(e.key)) { openEditor(bufSel, false, e.key.toUpperCase()); e.preventDefault(); return; }
+    const d = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -16, ArrowDown: 16, PageUp: -PAGE, PageDown: PAGE }[e.key];
+    if (d !== undefined) { selectAddr(bufSel + d); e.preventDefault(); }
+  };
+  $("bufPrev").onclick = () => { if (buffer) { bufPageOff = Math.max(0, bufPageOff - PAGE); renderBuf(); } };
+  $("bufNext").onclick = () => { if (buffer) { bufPageOff = Math.min(Math.floor((buffer.length - 1) / PAGE) * PAGE, bufPageOff + PAGE); renderBuf(); } };
+  $("bufGo").onclick = () => { const v = parseInt($("bufGoto").value.replace(/^0x/i, ""), 16); if (!Number.isNaN(v)) selectAddr(v); };
+  $("bufFill").onclick = () => {
+    if (!buffer || busyFlag) return;
+    const v = parseInt($("bufFillVal").value, 16);
+    if (Number.isNaN(v)) return alert("fill byte must be hex, e.g. FF");
+    buffer.fill(v & 0xff); bufDirty = true; renderBuf();
+  };
+  $("bufSave").onclick = () => {
+    if (!buffer) return;
+    download(new Blob([buffer]), bufFileName);
+    bufDirty = false; bufInfoUpdate();
+  };
+
+  /* ---- device selection / defaults ---- */
+  function applyDeviceDefaults() {
+    const d = dev();
+    $("devInfo").textContent = `${d.size} bytes · ${d.shield} shield · 12V window ${d.vMin.toFixed(1)}–<${d.vMax.toFixed(1)} V`;
+    $("passes").value = d.defaultPasses;
+    $("hit").checked = d.hitTillSet;
+    $("hit").disabled = !d.hitTillSet;
+    $("rewrites").value = d.defaultRewrites;
+    $("rewrites").disabled = !d.hitTillSet;
+    syncPassesEnabled();
+    if (!buffer || buffer.length !== d.size) {
+      const old = buffer;
+      const next = new Uint8Array(d.size).fill(0xff);
+      if (old) next.set(old.subarray(0, Math.min(old.length, d.size)));
+      setBuffer(next, old ? `${bufSource} (resized to ${d.label})` : `blank buffer for ${d.label} (all 0xFF)`,
+                `dump-${d.key.toLowerCase()}.bin`);
+      if (old) trace(`buffer resized ${old.length} → ${d.size} bytes for ${d.label} (padded 0xFF / truncated)`);
+    }
+  }
+  function syncPassesEnabled() {
+    // main.c: hit-till-set forces exactly one pass, whatever -n says.
+    $("passes").disabled = $("hit").checked;
+  }
+  $("device").onchange = applyDeviceDefaults;
+  $("hit").onchange = syncPassesEnabled;
+
+  /* ---- file load ---- */
+  async function loadFile(f) {
+    if (!f || busyFlag) return;
+    try {
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      const { data, loaded, format } = loadFileBytes(bytes, f.name, dev());
+      const saveName = f.name.replace(/\.[^.]*$/, "") + ".bin";
+      setBuffer(data, `file ${f.name}`, saveName);
+      $("fileInfo").textContent =
+        `${loaded} bytes loaded (${format}), buffer sized to ${dev().label} (${data.length}, padded 0xFF) — inspect/edit above, then Write.`;
+      trace(`loaded ${f.name}: ${loaded} bytes (${format}) into ${data.length}-byte buffer`);
+    } catch (e) {
+      $("fileInfo").innerHTML = `<span class="warn">${escHtml(e.message)}</span>`;
+      showResult(false, e.message);
+    }
+  }
+  $("file").onchange = () => loadFile($("file").files[0]);
+  document.addEventListener("dragover", e => e.preventDefault());
+  document.addEventListener("drop", e => { e.preventDefault(); loadFile(e.dataTransfer.files[0]); });
+
+  /* ---- connect / disconnect ---- */
+  function setConnectedUI() {
+    $("connect").disabled = connected || busyFlag;
+    $("disconnect").disabled = !connected || busyFlag;
+    $("baud").disabled = connected;
+    for (const id of ["measure", "blank", "read", "verify", "write"])
+      $(id).disabled = !connected || busyFlag;
+    $("cancel").disabled = !busyFlag;
+  }
+  $("connect").onclick = async () => {
+    try {
+      $("state").textContent = "pick the programmer's serial port…";
+      const picked = await navigator.serial.requestPort();   // no filters: clones welcome
+      const baud = +$("baud").value;
+      const settleMs = Math.max(0, Math.min(10000, +$("settle").value || 0));
+      serialPort = new BrowserSerialPort(picked, trace);
+      session = new HvSession(serialPort, { log, trace });
+      await serialPort.open(baud);
+      connected = true; setConnectedUI();
+      $("state").textContent = `port open at ${baud} baud — settling ${settleMs} ms for Arduino reset…`;
+      trace(`settling ${settleMs} ms after open (Arduino auto-reset), then probing with MEASURE_12V`);
+      await sleep(settleMs);
+      session.beginOp();
+      const tProbe = Date.now();
+      try {
+        const volts = await session.measure12V();
+        const err = validateVoltage(dev(), volts);
+        $("state").textContent = `connected at ${baud} baud — programmer answered in ${Date.now() - tProbe} ms, supply ${volts.toFixed(2)} V` +
+          (err ? " (out of range for " + dev().label + ")" : " (OK for " + dev().label + ")");
+        trace(`probe OK: supply ${volts.toFixed(2)} V${err ? " — " + err : ""}`);
+        showResult(!err, err || `Programmer is answering. Supply ${volts.toFixed(2)} V. Next: Blank check or Read.`);
+      } catch (e) {
+        $("state").textContent = `port open at ${baud} baud, but the programmer did not answer`;
+        showResult(false, `${e.message} Check: 12V supply on, correct shield fitted, baud rate matches the ` +
+          `firmware (38400 default), and try a longer settle time. You can retry with Measure 12V without reconnecting.`);
+        trace(`probe failed: ${e.message}`);
+      }
+    } catch (e) {
+      connected = false; session = null;
+      if (serialPort) { try { await serialPort.close(); } catch (e2) {} serialPort = null; }
+      $("state").textContent = "not connected";
+      showResult(false, e.message || String(e));
+    }
+    setConnectedUI();
+  };
+  $("disconnect").onclick = async () => {
+    if (busyFlag) return;
+    try { if (session) await session.reset({ resync: true }); } catch (e) { trace(`reset on disconnect: ${e.message}`); }
+    if (serialPort) await serialPort.close();
+    serialPort = null; session = null; connected = false;
+    $("state").textContent = "not connected";
+    trace("disconnected");
+    setConnectedUI();
+  };
+
+  /* ---- operation wrapper: measure+validate first, reset always after ---- */
+  async function runOp(label, fn) {
+    if (!connected || !session) return showResult(false, "not connected");
+    if (busyFlag) return;
+    busyFlag = true; setConnectedUI();
+    lastPct = -1; progress(0, "");
+    $("result").textContent = "⏳ " + label + "…";
+    trace(`=== ${label} (${dev().label}) ===`);
+    let ok = false, msg = "", needResync = false;
+    try { wakeLock = await navigator.wakeLock?.request("screen"); } catch (e) {}
+    try {
+      session.beginOp();
+      const volts = await session.measure12V();
+      trace(`supply ${volts.toFixed(2)} V`);
+      const verr = validateVoltage(dev(), volts);
+      if (verr) throw new HvError(verr);
+      const r = await fn(volts);
+      ok = r.ok; msg = r.msg;
+    } catch (e) {
+      ok = false; msg = e.message || String(e);
+      needResync = !(e instanceof CancelledError && e.beforeStart);
+      if (e instanceof CancelledError) trace(`cancelled: ${msg}`);
+    } finally {
+      try { await session.reset({ resync: needResync }); trace("device reset"); }
+      catch (e) { msg += ` (reset afterwards failed: ${e.message})`; trace(`reset failed: ${e.message}`); }
+      try { await wakeLock?.release(); } catch (e) {}
+      wakeLock = null;
+      busyFlag = false; setConnectedUI();
+      if (ok) progress(100);
+    }
+    showResult(ok, msg);
+    trace(`=== ${label} ${ok ? "OK" : "FAILED"}: ${msg} ===`);
+  }
+  $("cancel").onclick = () => { if (session && busyFlag) { trace("cancel requested"); session.requestCancel(); } };
+  window.addEventListener("beforeunload", e => { if (busyFlag) { e.preventDefault(); e.returnValue = ""; } });
+
+  $("measure").onclick = () => runOp("Measure 12V", async volts => ({
+    ok: true, msg: `Target supply voltage: ${volts.toFixed(2)} V (OK for ${dev().label})`,
+  }));
+
+  $("blank").onclick = () => runOp("Blank check", async () => {
+    const r = await session.blankCheck(dev());
+    return r.blank
+      ? { ok: true, msg: "Device is blank." }
+      : { ok: false, msg: `Device not blank. Offset = 0x${r.offset.toString(16).toUpperCase().padStart(4, "0")} Data = 0x${hex2(r.data)}` };
+  });
+
+  $("read").onclick = () => runOp("Read device", async () => {
+    const { data } = await session.read(dev(), {
+      progress: (done, total) => progress(100 * done / total, `reading ${done} / ${total} bytes`),
+    });
+    setBuffer(data, `read from ${dev().label}`, `dump-${dev().key.toLowerCase()}.bin`);
+    return { ok: true, msg: `Read ${data.length} bytes into the buffer — inspect/edit above, then Save buffer.` };
+  });
+
+  $("verify").onclick = () => runOp("Verify device", async () => {
+    const r = await session.read(dev(), {
+      verifyBuffer: buffer,
+      progress: (done, total) => progress(100 * done / total, `verifying ${done} / ${total} bytes`),
+    });
+    return r.matches
+      ? { ok: true, msg: `Verify successful — device matches buffer (${bufSource}).` }
+      : { ok: false, msg: `Verify failed at 0x${r.offset.toString(16).toUpperCase().padStart(4, "0")}. Buffer=0x${hex2(r.file)} Device=0x${hex2(r.device)}` };
+  });
+
+  $("write").onclick = () => runOp("Write device", async volts => {
+    const d = dev();
+    const hit = d.hitTillSet && $("hit").checked;
+    const passes = hit ? 1 : Math.floor(+$("passes").value);
+    const rewrites = hit ? Math.floor(+$("rewrites").value) : 0;
+    if (!hit && (!Number.isFinite(passes) || passes < 1 || passes > 10000))
+      throw new HvError("Passes must be between 1 and 10000.");
+    if (hit && (!Number.isFinite(rewrites) || rewrites < 0 || rewrites > 255))
+      throw new HvError("Rewrites must be between 0 and 255.");
+    const plan = hit
+      ? `hit-till-set, then ${rewrites} rewrite(s) per byte`
+      : `${passes} fixed pass(es)`;
+    const blankNote = buffer.every(b => b === 0xff)
+      ? "\n\nWARNING: the buffer is all 0xFF — this writes a blank image." : "";
+    const sure = confirm(
+      `Write ${d.label} (${d.size} bytes, ${d.shield} shield)?\n\n` +
+      `Buffer: ${bufSource}${bufDirty ? " (EDITED)" : ""}\n` +
+      `CRC32: 0x${crc32(buffer).toString(16).toUpperCase().padStart(8, "0")}\n` +
+      `Mode: ${plan}\nSupply: ${volts.toFixed(2)} V\n` +
+      `Blank-check before: ${$("blankBefore").checked ? "yes" : "no"} · ` +
+      `Verify after: ${$("verifyAfter").checked ? "yes" : "no"}` + blankNote);
+    if (!sure) { const e = new CancelledError("Write cancelled before starting — nothing was written."); e.beforeStart = true; throw e; }
+
+    if ($("blankBefore").checked) {
+      trace("blank-check before write");
+      const b = await session.blankCheck(d);
+      if (!b.blank)
+        return { ok: false, msg: `Blank check before write failed: device not blank at ` +
+          `0x${b.offset.toString(16).toUpperCase().padStart(4, "0")} (0x${hex2(b.data)}). Nothing written.` };
+      await session.reset();           // main.c resets between blank check and write
+      trace("blank OK, device reset, starting write");
+    }
+
+    let stats = null;
+    const tWrite = Date.now();
+    for (let pass = 0; pass < passes; pass++) {
+      stats = await session.writePass(d, buffer, {
+        pass, passes, hitTillSet: hit, rewrites,
+        progress: (p, ps, done, total) => progress(
+          100 * (p + done / total) / ps,
+          hit ? `writing ${done} / ${total} bytes (hit-till-set)`
+              : `pass ${p + 1} / ${ps} — ${done} / ${total} bytes`),
+      });
+      trace(`write pass ${pass + 1}/${passes} complete (${((Date.now() - tWrite) / 1000).toFixed(1)} s elapsed)`);
+    }
+    let msg = `Write successful (${plan}, ${((Date.now() - tWrite) / 1000).toFixed(1)} s).`;
+    if (hit && stats)
+      msg += ` Maximum retries on a single byte: ${stats.maxWritesPerByte}.` +
+             ` Total writes across entire device: ${stats.totalWrites}.`;
+
+    if ($("verifyAfter").checked) {
+      await session.reset();           // main.c resets before the verify read
+      trace("device reset, verifying");
+      const r = await session.read(d, {
+        verifyBuffer: buffer,
+        progress: (done, total) => progress(100 * done / total, `verifying ${done} / ${total} bytes`),
+      });
+      if (!r.matches)
+        return { ok: false, msg: msg + ` Verify FAILED at 0x${r.offset.toString(16).toUpperCase().padStart(4, "0")}. ` +
+          `Buffer=0x${hex2(r.file)} Device=0x${hex2(r.device)}` };
+      msg += " Verify successful.";
+    }
+    return { ok: true, msg };
+  });
+
+  applyDeviceDefaults();
+  setConnectedUI();
+  renderBuf();
+}
+
+if (typeof document !== "undefined" && document.getElementById("connect")) initUI();
+
+/* Exposed for the Node test harness (extracts this script from the HTML). */
+globalThis.HV = { CMD, STATUS, DEVICES, HvSession, HvError, CancelledError,
+                  validateVoltage, loadFileBytes, parseIHex, parseSRec,
+                  sum8, sum16, crc32, BrowserSerialPort };
+</script>
+</body></html>

@@ -1,0 +1,579 @@
+<!doctype html>
+<!--
+  hveprom-test.html — WebSerial hardware-test host for Matthew Millman's
+  (inaxeon) HV EPROM programmer shields: 270x V2 and MCM6876x V2.
+
+  Single self-contained file: no build step, no network loads, no install.
+  Open in Chrome/Edge desktop, click Connect, pick the Arduino's serial port.
+  Companion to hveprom.html (the programmer app).
+
+  Port of the test mode in inaxeon/hvepromcmd (main.c target_test +
+  test_descriptions.c + pgm.c pgm_test/pgm_test_read):
+  https://github.com/inaxeon/hvepromcmd
+
+  Copyright (C) Matthew Millman (inaxeon@hotmail.com) — original C code.
+  This derivative work is free software under the GNU General Public
+  License v2 or later, same as the original. No warranty.
+-->
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HV EPROM Shield Hardware Test — WebSerial (270x V2 / MCM6876x V2)</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:920px;margin:1.5rem auto;padding:0 1rem;line-height:1.45}
+button{padding:.45rem .8rem;margin:.2rem;cursor:pointer;font-size:1rem}
+button:disabled{cursor:default;opacity:.55}
+select,input{padding:.35rem;margin:.2rem}
+fieldset{margin:.8rem 0;border:1px solid #bbb;border-radius:6px}
+legend{font-weight:600;padding:0 .4rem}
+pre{background:#111;color:#ddd;padding:1rem;height:200px;overflow:auto;white-space:pre-wrap;font-size:12.5px}
+#desc{background:#f7f7f7;border:1px solid #bbb;border-radius:6px;padding:1rem 1.2rem;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:14px;
+  line-height:1.6;white-space:pre-wrap;min-height:12rem}
+#bits{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:20px;letter-spacing:.1em;margin:.6rem 0}
+#bits .pin{display:inline-block;text-align:center;margin-right:.7em}
+#bits .pin small{display:block;font-size:11px;color:#666;letter-spacing:0}
+#bits .hl{display:inline-block;min-width:1.6em;padding:.15em 0;border:1px solid #999;border-radius:4px;background:#fff}
+#bits .hi{background:#2a7;color:#fff;font-weight:700}
+#status{font-weight:700;font-size:1.05rem}
+#state{font-weight:600}
+.warn{color:#a33;font-weight:600}
+small{color:#555}
+</style></head>
+<body>
+<h1>HV EPROM Shield — Hardware Test</h1>
+<p>Browser version of <code>hvepromcmd -o test</code> for the <b>270x V2</b> and
+<b>MCM6876x V2</b> shields. Chrome / Edge desktop only, single file, nothing to install.
+Companion to <code>hveprom.html</code> (the programmer app).</p>
+<p class="warn">These tests drive the socket pins directly, including +25&nbsp;V VPP.
+Run them with the socket empty unless the shield documentation says otherwise,
+and follow each test's probe instructions exactly.</p>
+<p id="support"></p>
+
+<fieldset><legend>Connection</legend>
+<button id="connect">Connect…</button>
+<button id="disconnect" disabled>Disconnect</button>
+<span id="state">not connected</span><br>
+<label>Baud <select id="baud">
+<option value="9600">9600</option>
+<option value="38400" selected>38400 (default)</option>
+<option value="115200">115200</option></select></label>
+<label>Settle after open (ms) <input id="settle" type="number" value="1500" min="0" max="10000" step="100" style="width:6rem"></label>
+<label>Shield <select id="shield">
+<option value="270Xv2" selected>270Xv2 (2704 / 2708 / TMS2716)</option>
+<option value="MCM6876Xv2">MCM6876Xv2</option>
+</select></label>
+<button id="measure" disabled>Measure 12V</button>
+</fieldset>
+
+<fieldset><legend id="testTitle">Test</legend>
+<div id="desc"></div>
+<div id="bits"></div>
+<p>
+<button id="prev" disabled>◀ Prev test</button>
+<button id="startStop" disabled>Start test</button>
+<button id="next" disabled>Next test ▶</button>
+<span id="status">Test STOPPED</span>
+</p>
+<p><small>Keyboard: ←/→ navigate, spacebar start/stop. Navigating or switching
+shield stops a running test (device reset), exactly like the C tool.
+The data-pin read test refreshes the H/L display twice a second.</small></p>
+</fieldset>
+
+<h3>Session log</h3>
+<p><button id="savelog">Save full log (.txt)</button></p>
+<pre id="log"></pre>
+<p><small>Port of <a href="https://github.com/inaxeon/hvepromcmd">inaxeon/hvepromcmd</a>
+test mode by Matthew Millman, GPLv2+. Test descriptions verbatim from
+<code>test_descriptions.c</code> (spacing normalised). Note the MCM6876X test
+list skips index 4 in the original source; preserved as shipped.</small></p>
+
+<script id="hv-test-app">
+"use strict";
+/* ============ Protocol core (port of pgm.c test paths) ============
+   Transport-agnostic and DOM-free so the Node test harness can extract
+   this exact script from the shipped HTML and run it against a fake. */
+
+const CMD = { DEV_RESET: 0x16, MEASURE_12V: 0x17, TEST: 0x18, TEST_READ: 0x19 };
+const STATUS = {
+  OK: 0x00, PROCEED_DUAL_SOCKET: 0x01, COMPLETE: 0x02,
+  INVALID_COMMAND: 0x03, NOT_SUPPORTED: 0x04, NO_HARDWARE: 0x05,
+  INCORRECT_HARDWARE: 0x06, INCORRECT_SWITCH_POSITION: 0x07,
+  NOT_BLANK: 0x09, MAX_RETRIES_EXCEEDED: 0x0a,
+};
+const STATUS_MESSAGES = {
+  [STATUS.INVALID_COMMAND]: "The target does not support this command.",
+  [STATUS.NOT_SUPPORTED]: "The target does not support this device.",
+  [STATUS.NO_HARDWARE]: "No shield is attached to the target.",
+  [STATUS.INCORRECT_HARDWARE]: "The shield attached to the target does not support this device.",
+  [STATUS.INCORRECT_SWITCH_POSITION]: "The selection switch on the target is not in the correct position for this device.",
+  [STATUS.MAX_RETRIES_EXCEEDED]: "The maximum number of attempts to write a byte to the device was exceeded.",
+};
+const OK_STATUSES = new Set([STATUS.OK, STATUS.PROCEED_DUAL_SOCKET, STATUS.COMPLETE, STATUS.NOT_BLANK]);
+
+/* Device codes from pgm.h; voltage windows from target_measure_12v()
+   (test mode measures once at entry, against the first test's device). */
+const DEV = {
+  C2708:    { code: 0x02, label: "2708",     vMin: 11.5, vMax: 13.0 },
+  TMS2716:  { code: 0x0e, label: "TMS2716",  vMin: 10.0, vMax: 14.0 },
+  MCM6876X: { code: 0x03, label: "MCM6876X", vMin: 10.0, vMax: 14.0 },
+};
+function validateVoltage(dev, volts) {
+  if (volts < dev.vMin || volts >= dev.vMax)
+    return `Supply voltage is out of range: Vin=${volts.toFixed(2)}V, ` +
+           `allowed ${dev.vMin.toFixed(2)}V to <${dev.vMax.toFixed(2)}V. ` +
+           `The programmer host must be connected to a 12V supply.`;
+  return null;
+}
+
+/* Test lists from test_descriptions.c: _g_270x_v2_tests (9) and
+   _g_mcm6876x_tests (6, index 4 skipped in the original). Descriptions
+   verbatim apart from normalised spacing. */
+const probe12 = "Connect your multimeter negative (black) probe to pin 12 on the EPROM socket.\n\n" +
+  "Check the following pins on the EPROM socket are within 5% of the specified values:\n\n";
+const dataDesc =
+  "Use 8 10K resistors to tie all of the data pins LOW to GND (pin 12).\n\n" +
+  "Connect another 100ohm resistor to VCC (pin 24) and touch the other end on the data pins one by one, " +
+  "ensuring that you witness each bit in both LOW and HIGH states.\n\n" +
+  "The display below is refreshed every second.\n\n" +
+  "[ 9] [10] [11] [13] [14] [15] [16] [17]\n";
+const SHIELDS = {
+  "270Xv2": { label: "270Xv2", tests: [
+    { dev: "C2708", index: 1, isRead: false, name: "Power-on rails",
+      desc: probe12 + "24: VCC = +5V\n21: VEE = -5V\n20: CS/PE = +5V\n19: VDD = +12V\n18: VPP = 0V\n" },
+    { dev: "C2708", index: 2, isRead: false, name: "CS/PE low (read)",
+      desc: probe12 + "20: CS/PE = 0V\n" },
+    { dev: "C2708", index: 3, isRead: false, name: "VPP generator (+25.6V)",
+      desc: probe12 + "18: VPP = +25.6V\n\nThe VPP generator circuit will make a squealing noise during this test.\n" },
+    { dev: "C2708", index: 4, isRead: false, name: "CS/PE = +12V (program enable)",
+      desc: probe12 + "20: CS/PE = +12V\n" },
+    { dev: "C2708", index: 5, isRead: false, name: "Address/data 0xAA pattern",
+      desc: probe12 +
+        " 8: A0  = 0V\n 6: A2  = 0V\n 4: A4  = 0V\n 2: A6  = 0V\n23: A8  = 0V\n\n" +
+        " 9: DQ0 = 0V\n11: DQ2 = 0V\n14: DQ4 = 0V\n16: DQ6 = 0V\n\n" +
+        " 7: A1  = +5V\n 5: A3  = +5V\n 3: A5  = +5V\n 1: A7  = +5V\n22: A9  = +5V\n\n" +
+        "10: DQ1 = +5V\n13: DQ3 = +5V\n15: DQ5 = +5V\n17: DQ7 = +5V\n" },
+    { dev: "C2708", index: 6, isRead: false, name: "Address/data 0x55 pattern",
+      desc: probe12 +
+        " 8: A0  = +5V\n 6: A2  = +5V\n 4: A4  = +5V\n 2: A6  = +5V\n23: A8  = +5V\n\n" +
+        " 9: DQ0 = +5V\n11: DQ2 = +5V\n14: DQ4 = +5V\n16: DQ6 = +5V\n\n" +
+        " 7: A1  = 0V\n 5: A3  = 0V\n 3: A5  = 0V\n 1: A7  = 0V\n22: A9  = 0V\n\n" +
+        "10: DQ1 = 0V\n13: DQ3 = 0V\n15: DQ5 = 0V\n17: DQ7 = 0V\n" },
+    { dev: "TMS2716", index: 8, isRead: false, name: "TMS2716 A10 low, CS high",
+      desc: probe12 + "20: A10 = 0V\n18: CS/PE = 5V\n" },
+    { dev: "TMS2716", index: 9, isRead: false, name: "TMS2716 A10 high, VCC +12V",
+      desc: probe12 + "20: A10 = +5V\n24: VCC = +12V\n" },
+    { dev: "C2708", index: 7, isRead: true, name: "Data pin read-back",
+      desc: dataDesc },
+  ]},
+  "MCM6876Xv2": { label: "MCM6876Xv2", tests: [
+    { dev: "MCM6876X", index: 1, isRead: false, name: "Power-on rails",
+      desc: probe12 + "24: VCC   = +5V\n20: G/VPP = +4.2V (+5V for V2 shield)\n" },
+    { dev: "MCM6876X", index: 2, isRead: false, name: "G/VPP low (read)",
+      desc: probe12 + "20: G/VPP = 0V\n" },
+    { dev: "MCM6876X", index: 3, isRead: false, name: "VPP generator (+25V)",
+      desc: probe12 + "20: G/VPP = +25V\n\nThe VPP generator circuit will make a squealing noise during this test.\n" },
+    { dev: "MCM6876X", index: 5, isRead: false, name: "Address/data 0xAA pattern",
+      desc: probe12 +
+        " 8: A0  = 0V\n 6: A2  = 0V\n 4: A4  = 0V\n 2: A6  = 0V\n23: A8  = 0V\n19: A10 = 0V\n21: A12 = 0V\n\n" +
+        " 9: DQ0 = 0V\n11: DQ2 = 0V\n14: DQ4 = 0V\n16: DQ6 = 0V\n\n" +
+        " 7: A1  = +5V\n 5: A3  = +5V\n 3: A5  = +5V\n 1: A7  = +5V\n22: A9  = +5V\n18: A11 = +5V\n\n" +
+        "10: DQ1 = +5V\n13: DQ3 = +5V\n15: DQ5 = +5V\n17: DQ7 = +5V\n" },
+    { dev: "MCM6876X", index: 6, isRead: false, name: "Address/data 0x55 pattern",
+      desc: probe12 +
+        " 8: A0  = +5V\n 6: A2  = +5V\n 4: A4  = +5V\n 2: A6  = +5V\n23: A8  = +5V\n19: A10 = +5V\n21: A12 = +5V\n\n" +
+        " 9: DQ0 = +5V\n11: DQ2 = +5V\n14: DQ4 = +5V\n16: DQ6 = +5V\n\n" +
+        " 7: A1  = 0V\n 5: A3  = 0V\n 3: A5  = 0V\n 1: A7  = 0V\n22: A9  = 0V\n18: A11 = 0V\n\n" +
+        "10: DQ1 = 0V\n13: DQ3 = 0V\n15: DQ5 = 0V\n17: DQ7 = 0V\n" },
+    { dev: "MCM6876X", index: 7, isRead: true, name: "Data pin read-back",
+      desc: dataDesc },
+  ]},
+};
+const DATA_PINS = [9, 10, 11, 13, 14, 15, 16, 17];   // DQ0..DQ7 socket pins
+
+class HvError extends Error {
+  constructor(message, status) { super(message); this.name = "HvError"; this.status = status; }
+}
+const hex2 = b => (b & 0xff).toString(16).toUpperCase().padStart(2, "0");
+const hexBytes = bytes => Array.from(bytes, hex2).join(" ");
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+class HvTestSession {
+  constructor(port, opts = {}) {
+    this.port = port;
+    this.log = opts.log || (() => {});
+    this.trace = opts.trace || (() => {});
+    this.timeoutMs = opts.timeoutMs ?? 3000;
+    this._rx = []; this._waiters = []; this.lastStatus = null;
+    port.onBytes = bytes => this.feed(bytes);
+  }
+  feed(bytes) { for (const b of bytes) this._rx.push(b & 0xff); this._wake(); }
+  _wake() { const w = this._waiters.splice(0); for (const r of w) r(); }
+  flushStale() {
+    if (this._rx.length) {
+      this.trace(`discarding ${this._rx.length} stale rx byte(s): ${hexBytes(this._rx.slice(0, 32))}`);
+      this._rx.length = 0;
+    }
+  }
+  async _readExact(n, what, timeoutMs = this.timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    while (this._rx.length < n) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0)
+        throw new HvError(`Timed out attempting to communicate with the target ` +
+          `(waiting for ${what}: got ${this._rx.length} of ${n} byte(s)).`);
+      await Promise.race([new Promise(r => this._waiters.push(r)), sleep(Math.min(remaining, 50))]);
+    }
+    const out = Uint8Array.from(this._rx.splice(0, n));
+    this.log("rx", out, what);
+    return out;
+  }
+  async _write(bytes, label) {
+    const b = Uint8Array.from(bytes);
+    this.log("tx", b, label);
+    await this.port.write(b);
+  }
+  async _checkReturn(command, label) {
+    const b = await this._readExact(2, `${label} ack`);
+    if (b[0] !== command)
+      throw new HvError(`A protocol error occurred communicating with the target ` +
+        `(${label}: expected ack 0x${hex2(command)}, got 0x${hex2(b[0])} 0x${hex2(b[1])}).`);
+    this.lastStatus = b[1];
+    if (OK_STATUSES.has(b[1])) return b[1];
+    throw new HvError(STATUS_MESSAGES[b[1]] || `Operation failed: unknown status 0x${hex2(b[1])}.`, b[1]);
+  }
+  async _cmd(bytes, label) {
+    await this._write(bytes, label);
+    return this._checkReturn(bytes[0], label);
+  }
+  async measure12V() {
+    await this._cmd([CMD.MEASURE_12V, ~CMD.MEASURE_12V & 0xff], "MEASURE_12V");
+    const b = await this._readExact(2, "MEASURE_12V value");
+    return (((b[0] << 8) | b[1]) / 100);
+  }
+  /* pgm_test(): start a hardware test by device type + test index. */
+  async test(devKey, index) {
+    await this._cmd([CMD.TEST, ~CMD.TEST & 0xff, DEV[devKey].code, index & 0xff],
+                    `TEST ${devKey} #${index}`);
+  }
+  /* pgm_test_read(): data-pin byte; status must be exactly OK. */
+  async testRead(devKey) {
+    const status = await this._cmd([CMD.TEST_READ, ~CMD.TEST_READ & 0xff, DEV[devKey].code],
+                                   `TEST_READ ${devKey}`);
+    if (status !== STATUS.OK)
+      throw new HvError(`TEST_READ returned status 0x${hex2(status)}, expected OK.`, status);
+    const b = await this._readExact(1, "TEST_READ data");
+    return b[0];
+  }
+  async reset({ resync = false } = {}) {
+    await this._write([CMD.DEV_RESET, ~CMD.DEV_RESET & 0xff], "DEV_RESET");
+    if (!resync) { await this._checkReturn(CMD.DEV_RESET, "DEV_RESET"); return; }
+    const deadline = Date.now() + Math.max(this.timeoutMs, 5000);
+    let discarded = 0;
+    while (Date.now() < deadline) {
+      let b;
+      try { b = await this._readExact(1, "DEV_RESET resync", Math.max(1, deadline - Date.now())); }
+      catch (e) { break; }
+      if (b[0] !== CMD.DEV_RESET) { discarded++; continue; }
+      const st = await this._readExact(1, "DEV_RESET status", Math.max(1, deadline - Date.now()));
+      this.lastStatus = st[0];
+      if (discarded) this.trace(`reset resync: discarded ${discarded} stray byte(s)`);
+      if (OK_STATUSES.has(st[0])) return;
+      throw new HvError(STATUS_MESSAGES[st[0]] || `Reset failed: unknown status 0x${hex2(st[0])}.`, st[0]);
+    }
+    throw new HvError("Timed out waiting for the target to acknowledge reset.");
+  }
+}
+
+/* ============ Browser serial adapter (same as hveprom.html) ============ */
+class BrowserSerialPort {
+  constructor(port, trace) {
+    this.port = port; this.trace = trace || (() => {});
+    this.writer = null; this.onBytes = null; this._reader = null; this._closing = false;
+  }
+  async open(baudRate) {
+    const t0 = Date.now();
+    this.trace(`→ port.open(${baudRate}, 8N1, flowControl:"none")`);
+    let timer;
+    const watchdog = new Promise((_, rej) => { timer = setTimeout(() =>
+      rej(new Error("port.open() did not return within 6000 ms")), 6000); });
+    try {
+      await Promise.race([
+        this.port.open({ baudRate, dataBits: 8, stopBits: 1, parity: "none",
+                         flowControl: "none", bufferSize: 4096 }),
+        watchdog]);
+    } catch (e) {
+      this.trace(`✗ port.open (${Date.now() - t0} ms): ${e.message || e}`);
+      throw e;
+    } finally { clearTimeout(timer); }
+    this.trace(`✓ port.open (${Date.now() - t0} ms)`);
+    this.writer = this.port.writable.getWriter();
+    this._loop();
+  }
+  async _loop() {
+    while (this.port.readable && !this._closing) {
+      const reader = this.port.readable.getReader(); this._reader = reader;
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value && this.onBytes) this.onBytes(value);
+        }
+      } catch (e) { /* disconnect / cancel */ }
+      finally { try { reader.releaseLock(); } catch (e) {} }
+    }
+  }
+  async write(bytes) { await this.writer.write(bytes); }
+  async close() {
+    this._closing = true;
+    try { await this._reader?.cancel(); } catch (e) {}
+    try { this.writer?.releaseLock(); } catch (e) {}
+    let timer;
+    try {
+      await Promise.race([this.port.close(),
+        new Promise((_, rej) => { timer = setTimeout(() =>
+          rej(new Error("port.close() did not return within 3000 ms")), 3000); })]);
+    } catch (e) { this.trace(`… close: ${e.message || e} (continuing anyway)`); }
+    finally { clearTimeout(timer); }
+  }
+}
+
+/* ============ UI ============ */
+function initUI() {
+  const $ = id => document.getElementById(id);
+  $("support").textContent = ("serial" in navigator)
+    ? "WebSerial: available ✓" + (location.protocol === "file:"
+        ? " (opened from a file — Chrome will ask you to pick the port on every visit; that's normal.)" : "")
+    : "WebSerial: NOT available — use Chrome/Edge desktop. Firefox/Safari do not support it.";
+
+  let serialPort = null, session = null, connected = false;
+  let testIdx = 0, running = false, pollTimer = null, supplyOk = false, busyFlag = false;
+  const t0 = performance.now();
+  const stamp = () => ((performance.now() - t0) / 1000).toFixed(3).padStart(9, " ");
+  const logAll = [], dispQueue = [];
+  let dispTimer = null;
+  function disp(line) {
+    dispQueue.push(line + "\n");
+    if (!dispTimer) dispTimer = setTimeout(flushDisp, 200);
+  }
+  function flushDisp() {
+    dispTimer = null;
+    if (!dispQueue.length) return;
+    const el = $("log");
+    let t = el.textContent + dispQueue.splice(0).join("");
+    if (t.length > 120000) {
+      const cut = t.indexOf("\n", t.length - 120000);
+      t = "(… earlier log trimmed …)\n" + t.slice(cut + 1);
+    }
+    el.textContent = t; el.scrollTop = 1e9;
+  }
+  function log(dir, bytes, label) {
+    logAll.push(`${stamp()} ${dir} ${label} ${hexBytes(bytes)}\n`);
+    disp(`${dir === "tx" ? "→" : "←"} ${label}: ${hexBytes(bytes)}`);
+  }
+  function trace(msg) { logAll.push(`${stamp()} step ${msg}\n`); disp(`· ${msg}`); }
+  $("savelog").onclick = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([logAll.join("")], { type: "text/plain" }));
+    a.download = "hveprom-test-log.txt"; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  };
+
+  const shield = () => SHIELDS[$("shield").value];
+  const test = () => shield().tests[testIdx];
+  function setStatus(msg, isError) {
+    $("status").textContent = msg;
+    $("status").style.color = isError ? "#a33" : "";
+  }
+  function renderBits(value) {
+    const t = test();
+    if (!t.isRead) { $("bits").innerHTML = ""; return; }
+    let h = "";
+    for (let i = 0; i < 8; i++) {
+      const hi = value !== null && ((value >> i) & 1) === 1;
+      const ch = value === null ? " " : (hi ? "H" : "L");
+      h += `<span class="pin"><span class="hl${hi ? " hi" : ""}">${ch}</span>` +
+           `<small>pin ${DATA_PINS[i]} · DQ${i}</small></span>`;
+    }
+    $("bits").innerHTML = h;
+  }
+  function renderTest() {
+    const t = test(), n = shield().tests.length;
+    $("testTitle").textContent =
+      `${shield().label} — Test ${testIdx + 1} of ${n}: ${t.name} (${DEV[t.dev].label}, index ${t.index})`;
+    $("desc").textContent = t.desc;
+    renderBits(null);
+    syncButtons();
+  }
+  function syncButtons() {
+    const n = shield().tests.length;
+    $("connect").disabled = connected || busyFlag;
+    $("disconnect").disabled = !connected || busyFlag;
+    $("baud").disabled = connected;
+    $("measure").disabled = !connected || busyFlag || running;
+    $("prev").disabled = !connected || busyFlag || testIdx === 0;
+    $("next").disabled = !connected || busyFlag || testIdx >= n - 1;
+    $("startStop").disabled = !connected || busyFlag || (!running && !supplyOk);
+    $("startStop").textContent = running ? "Stop test" : "Start test";
+    $("shield").disabled = busyFlag;
+  }
+
+  async function checkSupply(reason) {
+    // target_test() measures once at entry against tests[0]'s device.
+    const firstDev = DEV[shield().tests[0].dev];
+    session.flushStale();
+    const volts = await session.measure12V();
+    const err = validateVoltage(firstDev, volts);
+    supplyOk = !err;
+    trace(`${reason}: supply ${volts.toFixed(2)} V${err ? " — " + err : " (OK)"}`);
+    if (err) setStatus("Supply out of range — fix 12V, then Measure 12V. " + err, true);
+    return volts;
+  }
+
+  async function stopTest(reason) {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    if (!running) return;
+    running = false;
+    try { await session.reset({ resync: true }); trace(`test stopped (${reason}), device reset`); }
+    catch (e) { trace(`reset on stop failed: ${e.message}`); setStatus("Stop: " + e.message, true); }
+    renderBits(null);
+    syncButtons();
+  }
+
+  async function startTest() {
+    const t = test();
+    busyFlag = true; syncButtons();
+    try {
+      session.flushStale();
+      await session.test(t.dev, t.index);
+      running = true;
+      setStatus(`Test RUNNING — ${t.name}`);
+      trace(`started ${shield().label} test ${testIdx + 1}/${shield().tests.length} (${t.name}, ${t.dev} index ${t.index})`);
+      if (t.isRead) {
+        const poll = async () => {
+          if (!running) return;
+          try {
+            const v = await session.testRead(t.dev);
+            renderBits(v);
+          } catch (e) {
+            trace(`TEST_READ failed: ${e.message}`);
+            setStatus("Read-back failed: " + e.message, true);
+            await stopTest("read-back error");
+            setStatus("Test STOPPED (read-back error — see log)", true);
+          }
+        };
+        poll();
+        pollTimer = setInterval(poll, 500);
+      }
+    } catch (e) {
+      setStatus("Start failed: " + e.message, true);
+      trace(`start failed: ${e.message}`);
+    } finally {
+      busyFlag = false; syncButtons();
+    }
+  }
+
+  $("startStop").onclick = async () => {
+    if (running) { await stopTest("user"); setStatus("Test STOPPED"); }
+    else await startTest();
+  };
+  async function navigate(delta) {
+    const n = shield().tests.length;
+    const next = testIdx + delta;
+    if (next < 0 || next >= n) return;
+    await stopTest("navigate");
+    testIdx = next;
+    renderTest();
+    setStatus("Test STOPPED");
+    trace(`navigated to test ${testIdx + 1}/${n} (${test().name})`);
+  }
+  $("prev").onclick = () => navigate(-1);
+  $("next").onclick = () => navigate(1);
+  $("shield").onchange = async () => {
+    await stopTest("shield change");
+    testIdx = 0; supplyOk = false;
+    renderTest();
+    setStatus("Test STOPPED");
+    trace(`shield selected: ${shield().label} (${shield().tests.length} tests)`);
+    if (connected) {
+      try { await checkSupply("shield change"); if (supplyOk) setStatus("Test STOPPED — supply OK"); }
+      catch (e) { setStatus("Measure failed: " + e.message, true); }
+      syncButtons();
+    }
+  };
+  $("measure").onclick = async () => {
+    if (!connected || busyFlag || running) return;
+    busyFlag = true; syncButtons();
+    try {
+      const volts = await checkSupply("manual measure");
+      if (supplyOk) setStatus(`Test STOPPED — supply ${volts.toFixed(2)} V OK`);
+    } catch (e) { supplyOk = false; setStatus("Measure failed: " + e.message, true); }
+    finally { busyFlag = false; syncButtons(); }
+  };
+
+  $("connect").onclick = async () => {
+    try {
+      $("state").textContent = "pick the programmer's serial port…";
+      const picked = await navigator.serial.requestPort();
+      const baud = +$("baud").value;
+      const settleMs = Math.max(0, Math.min(10000, +$("settle").value || 0));
+      serialPort = new BrowserSerialPort(picked, trace);
+      session = new HvTestSession(serialPort, { log, trace });
+      await serialPort.open(baud);
+      connected = true; syncButtons();
+      $("state").textContent = `port open at ${baud} baud — settling ${settleMs} ms for Arduino reset…`;
+      trace(`settling ${settleMs} ms after open (Arduino auto-reset), then probing with MEASURE_12V`);
+      await sleep(settleMs);
+      const tProbe = Date.now();
+      try {
+        const volts = await checkSupply("connect probe");
+        $("state").textContent =
+          `connected at ${baud} baud — programmer answered in ${Date.now() - tProbe} ms, supply ${volts.toFixed(2)} V` +
+          (supplyOk ? " (OK)" : " (OUT OF RANGE)");
+        if (supplyOk) setStatus("Test STOPPED — supply OK, pick a test and Start");
+      } catch (e) {
+        supplyOk = false;
+        $("state").textContent = `port open at ${baud} baud, but the programmer did not answer`;
+        setStatus("No answer: " + e.message +
+          " Check 12V, shield, baud (38400 default), try longer settle. Retry with Measure 12V.", true);
+        trace(`probe failed: ${e.message}`);
+      }
+    } catch (e) {
+      connected = false; session = null;
+      if (serialPort) { try { await serialPort.close(); } catch (e2) {} serialPort = null; }
+      $("state").textContent = "not connected";
+      setStatus("Connect failed: " + (e.message || String(e)), true);
+    }
+    syncButtons();
+  };
+  $("disconnect").onclick = async () => {
+    if (busyFlag) return;
+    await stopTest("disconnect");
+    try { if (session) await session.reset({ resync: true }); } catch (e) { trace(`reset on disconnect: ${e.message}`); }
+    if (serialPort) await serialPort.close();
+    serialPort = null; session = null; connected = false; supplyOk = false;
+    $("state").textContent = "not connected";
+    setStatus("Test STOPPED");
+    trace("disconnected");
+    syncButtons();
+  };
+
+  document.addEventListener("keydown", e => {
+    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT")) return;
+    if (e.key === "ArrowRight") { navigate(1); e.preventDefault(); }
+    else if (e.key === "ArrowLeft") { navigate(-1); e.preventDefault(); }
+    else if (e.key === " " && connected && !busyFlag) { $("startStop").click(); e.preventDefault(); }
+  });
+  window.addEventListener("beforeunload", e => {
+    if (running) { e.preventDefault(); e.returnValue = ""; }
+  });
+
+  renderTest();
+  syncButtons();
+}
+
+if (typeof document !== "undefined" && document.getElementById("connect")) initUI();
+
+globalThis.HVTEST = { CMD, STATUS, DEV, SHIELDS, DATA_PINS,
+                      HvTestSession, HvError, validateVoltage, BrowserSerialPort };
+</script>
+</body></html>

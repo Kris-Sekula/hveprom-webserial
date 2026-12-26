@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HV EPROM Programmer — WebSerial</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:760px;margin:3rem auto;padding:0 1rem;line-height:1.55}
+a.card{display:block;border:1px solid #bbb;border-radius:8px;padding:1rem 1.2rem;margin:1rem 0;
+  text-decoration:none;color:inherit}
+a.card:hover{border-color:#2a7;background:#f4fbf7}
+a.card b{font-size:1.15rem}
+small{color:#555}
+</style></head>
+<body>
+<h1>HV EPROM Programmer — WebSerial</h1>
+<p>Browser-based host software for Matthew Millman's (inaxeon) HV EPROM
+programmer shields — <b>270x V2</b> (2704 / 2708 / TMS2716) and
+<b>MCM6876x V2</b> — replacing the
+<a href="https://github.com/inaxeon/hvepromcmd">hvepromcmd</a> command-line tool.
+Chrome / Edge desktop only (WebSerial). Nothing to install: pick an app,
+click Connect, choose the Arduino's serial port. Each app is also a single
+self-contained HTML file you can download and open locally.</p>
+
+<a class="card" href="hveprom.html"><b>▶ Programmer app</b><br>
+Read, blank-check, verify and write EPROMs, with a hex buffer editor.
+Bench-confirmed: 2708 read, MCM68764 programmed.</a>
+
+<a class="card" href="hveprom-test.html"><b>▶ Hardware test app</b><br>
+Shield bring-up tests with meter-probe instructions and live data-pin
+read-back. Run with the socket empty — tests drive pins directly,
+including +25&nbsp;V VPP.</a>
+
+<p><small>Source, tests and documentation:
+<a href="https://github.com/Kris-Sekula/hveprom-webserial">github.com/Kris-Sekula/hveprom-webserial</a>.
+GPLv2 or later, same as the original hvepromcmd by Matthew Millman.
+No warranty — double-check device selection and switch position before writing.</small></p>
+</body></html>
